@@ -8,6 +8,7 @@ import pytest
 
 from banksman.inventory import (
     Decisions,
+    HiddenNames,
     Inventory,
     InventoryError,
     decide,
@@ -28,6 +29,7 @@ INVENTORY = Inventory(
     accounts=Decisions(allowed=("qa+1@example.test",), refused=("someone@example.com",)),
     # Patterns are any text: they are written so that TOML reads them back unchanged.
     tags={"lab": ("qa_*", "R5CR1234ABC"), "odd-1": ('Pixel_"7\\*', "Téléphone 📱*")},
+    hidden={"R5CR1234ABC": HiddenNames(("qa-2@example.test", "qa-3@example.test"), "9c1d42")},
 )
 
 
@@ -63,6 +65,50 @@ def test_tags_name_resources_by_patterns(inventory_path):
     text = to_toml(INVENTORY)
     assert '[tags]\nlab = [\n    "qa_*",\n    "R5CR1234ABC",\n]' in text
     assert tomllib.loads(to_toml(Inventory()))["tags"] == {}
+
+
+def test_the_names_typed_for_hidden_accounts(inventory_path):
+    text = to_toml(INVENTORY)
+    assert (
+        '[hidden_accounts."R5CR1234ABC"]\nnames = [\n    "qa-2@example.test",\n'
+        '    "qa-3@example.test",\n]\nstate = "9c1d42"\n'
+    ) in text
+    assert '[hidden_accounts."' not in to_toml(Inventory())
+    names = ("qa-2@example.test", "qa-3@example.test")
+    assert INVENTORY.typed_names("R5CR1234ABC", 2, "9c1d42") == names
+    assert INVENTORY.typed_names("R5CR1234ABC", 1, "9c1d42") is None
+    assert INVENTORY.typed_names("R5CR1234ABC", 2, "other") is None
+    assert INVENTORY.typed_names("R5CR1234ABC", 2, None) is None
+    assert INVENTORY.typed_names("qa_phone_api35", 2, "9c1d42") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("hidden_accounts = 1", "hidden_accounts: must be a table"),
+        ('[hidden_accounts."a b"]', "hidden_accounts.a b: is not a valid resource name"),
+        ("[hidden_accounts.a]\nnames = []\nstate = 's'", "hidden_accounts.a.names: must be a list"),
+        (
+            "[hidden_accounts.a]\nnames = ['XXXXXXXXX']\nstate = 's'",
+            "hidden_accounts.a.names: must be a list",
+        ),
+        (
+            "[hidden_accounts.a]\nnames = ['xx@xxxxx.xxx']\nstate = 's'",
+            "hidden_accounts.a.names: must be a list",
+        ),
+        (
+            "[hidden_accounts.a]\nnames = ['q@e.test', 'q@e.test']\nstate = 's'",
+            "hidden_accounts.a.names: has a name twice",
+        ),
+        ("[hidden_accounts.a]\nnames = ['q@e.test']", "hidden_accounts.a.state: must be"),
+        ("[hidden_accounts.a]\nnames = ['q@e.test']\nstate = 's'\nother = 1", "unknown key"),
+    ],
+)
+def test_names_for_hidden_accounts_that_are_not_valid(inventory_path, text, problem):
+    inventory_path.write_text(text + "\n")
+    inventory_path.chmod(0o600)
+    with pytest.raises(InventoryError, match=problem):
+        load_inventory()
 
 
 def test_the_directory_is_created_private(tmp_path, monkeypatch):

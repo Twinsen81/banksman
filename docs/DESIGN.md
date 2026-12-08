@@ -842,6 +842,23 @@ holdings apart (section 9).
   banksman from leasing that account, but an agent that holds the instance can still open the
   apps in which it is signed in. The warning names the instance and the number of such
   accounts, not their addresses.
+- **Hidden account names.** Some devices print a mask instead of the name of each account,
+  such as `XXXXXXXXX`, and Android replaces each letter and digit with `x` in some outputs. A
+  mask is never the name of an account, because two devices that print the same mask do not
+  share an account. The presets count such accounts instead, and discover asks the operator
+  for the address of each, as the settings of the device show it. adb cannot confirm an
+  address that the device hides, so banksman checks only that the number of addresses is
+  right and that each one is an address. But a device can show when its accounts change: its
+  account manager adds a row to a history whenever an account is added, removed, or renamed,
+  and keeps the last 64 rows, which have no names. The presets give a digest of these rows as
+  the state of the accounts, and the inventory keeps it with the typed addresses. banksman
+  uses the addresses only while the device shows the same number of hidden accounts and the
+  same state. After any new row, the accounts on the device are not known, and it is not
+  offered for work that needs an account until the operator types the addresses again. Every
+  new row counts, also the rows of an app under test that adds an account of its own. A device
+  that hides the names and prints no history gets no addresses. When the state is the same, a
+  later discover asks whether to keep the addresses, and `--yes` keeps them. A typed address is
+  allowed or refused like any other account.
 - **Output for a terminal.** discover shows one table for each kind, with the facts that a
   decision needs in columns (`form`, `api`, `image`, and `model` with its manufacturer), the
   number of accounts or `?` when they are not known, and the other facts as details. It
@@ -875,12 +892,15 @@ holdings apart (section 9).
 - **Scriptable.** `--yes` takes the pre-selection without questions and writes the
   inventory. `--json` prints what discover found and the inventory that it would write, and
   writes it only together with `--yes`. Like the questions, it shows only the accounts of
-  the selected instances; for each instance it says only whether its accounts are known. Without a terminal, discover needs one of the two.
+  the selected instances; for each instance it says only whether its accounts are known, and
+  how many of them hide their names. Without a terminal, discover needs one of the two.
   `--kind` limits discover to one kind; the decisions for the other kinds do not change.
 - **The inventory is policy, not a cache.** The inventory is
   `~/.config/banksman/inventory.toml`, with the home directory from the user database, as
   for the configuration file. It holds only names: the allowed and the refused instances of
-  each kind, and the allowed and the refused accounts. Under `[tags]`, it also holds the
+  each kind, and the allowed and the refused accounts. Under `[hidden_accounts]`, it holds the
+  addresses that the operator typed for the hidden accounts of each instance, with the state of
+  its accounts then. Under `[tags]`, it also holds the
   operator's tags: each tag and the name patterns of the resources that have it, for example
   `lab = ["qa_*"]`. discover keeps the tags when it writes the file. The operator can edit
   it, or change the tags with two commands: `banksman admin tag <tag>=<pattern> ...` adds
@@ -906,6 +926,8 @@ holdings apart (section 9).
    "instances": [{"name": "R5CR1234ABC",
                   "facts": {"form": "phone", "api": 35},
                   "accounts": ["qa@example.test"],
+                  "hidden_accounts": 1,
+                  "accounts_state": "9c1d42e0",
                   "note": "a short text for the operator"}],
    "notes": ["0A1B2C3D is unauthorized, so it is not offered"]}
   ```
@@ -919,8 +941,12 @@ holdings apart (section 9).
   costs nothing, or like one with an allowed account. `running`
   tells whether the instance runs now.
   `accounts` lists the accounts on the instance; without it, or with `null`, they are not
-  known. A value that is not valid is left out with a note, never repaired, and a note never
-  shows a name that is not valid. A name can belong to only one kind.
+  known. `hidden_accounts`, a whole number from 0 to 100, counts the other accounts on the
+  instance, whose names it hides, and `accounts_state` is a text of 1 to 128 letters, digits,
+  and `. _ : + / = -` that changes whenever the accounts on the instance change (see the hidden
+  account names above). A `hidden_accounts` that is not valid makes the accounts unknown. A
+  value that is not valid is left out with a note, never repaired, and a note never shows a
+  name that is not valid. A name can belong to only one kind.
 - **Presets.** `preset = "android-emulator"` finds the AVDs, with the facts `avd`,
   `display_name` (the name that the AVD manager shows), `manufacturer`, `api`, `image`,
   `abi`, `form`, and `running`, and, for an emulator that runs, its `serial`, its accounts,
@@ -1193,7 +1219,10 @@ holdings apart (section 9).
 - **Identifiers only.** For accounts, banksman stores addresses, never credentials. Reading
   the accounts on an Android device depends on `dumpsys account` output, which is not a
   stable interface. When that output has no list of accounts, the accounts are not known,
-  and banksman says so. The presets keep only accounts of type `com.google`.
+  and banksman says so. The presets keep only accounts of type `com.google`. The name of such
+  an account is an address, so a name without `@`, or one whose letters and digits are all
+  `x`, is a mask: the presets count it in `hidden_accounts`, and give the digest of the history
+  of the accounts as `accounts_state` (section 8).
 
 ## 9. Holder identity
 

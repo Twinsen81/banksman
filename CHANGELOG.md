@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `banksman admin discover` asks for the addresses of the accounts whose names a device hides.
+  Some devices print a mask such as `XXXXXXXXX` instead of each name in `dumpsys account`. adb
+  cannot confirm an address that the device hides, so banksman checks only the number of
+  addresses, and that each one is an address. The inventory keeps the addresses under
+  `[hidden_accounts]`, with a digest of the history of the accounts on the device. banksman
+  uses the addresses only while that history stays the same: after an account on the device is
+  added, removed, or changed, the operator types them again. The document of a `discover` hook
+  can give `hidden_accounts` and `accounts_state` for an instance, and `admin discover --json`
+  shows `hidden_accounts` for each instance and in the inventory. The output schema stays 6.
+
+### Fixed
+
+- The Android presets no longer take a mask, such as `XXXXXXXXX`, for the name of an account.
+  Before, two devices that print the same mask had an account in common, and
+  `BANKSMAN_ACCOUNTS` gave a test the mask instead of an address. A mask that an earlier
+  discover wrote to `[accounts]` in the inventory does nothing now; you can remove it.
+
 ## [0.2.0] - 2026-11-02
 
 Names for devices. A person names a device by its product, such as "the S24+", and an agent

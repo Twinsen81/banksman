@@ -503,7 +503,82 @@ def test_an_avd_whose_files_cannot_be_read_is_left_out(tmp_path):
     ],
 )
 def test_the_google_accounts_in_the_output_of_dumpsys(text, accounts):
-    assert parse_accounts(text)[0] == accounts
+    assert parse_accounts(text)["accounts"] == accounts
+
+
+# Some devices print one mask instead of every name, of every type.
+MASKED = """\
+User UserInfo{0:Owner:c13}:
+  Accounts: 3
+    Account {name=XXXXXXXXX, type=com.google}
+    Account {name=XXXXXXXXX, type=com.example.chat}
+    Account {name=qa@example.test, type=com.google}
+
+  AccountId, Action_Type, timestamp, UID, TableName, Key
+  Accounts History
+  -1,action_called_account_add,2026-03-20 19:22:04,10172,accounts,1
+  1,action_account_add,2026-03-20 21:24:53,10167,accounts,3
+  1,action_clear_password,2026-03-20 21:24:53,10167,accounts,4
+  2,action_account_add,2026-03-27 09:06:56,10139,accounts,5
+
+  Active Sessions: 0
+"""
+
+
+def test_a_masked_google_account_is_counted_and_never_listed():
+    document = parse_accounts(MASKED)
+    assert document["accounts"] == ["qa@example.test"]
+    assert document["hidden_accounts"] == 1
+    assert len(document["accounts_state"]) == 32
+    assert "note" not in document
+
+
+@pytest.mark.parametrize("name", ["XXXXXXXXX", "xx@xxxxxxx.xxxx", "XX.XX@XXX.XX", "", "qa"])
+def test_the_masks_of_a_name(name):
+    text = (
+        f"Accounts: 1\n  Account {{name={name}, type=com.google}}\n"
+        "  Accounts History\n  1,a,t,1,accounts,0\n"
+    )
+    assert parse_accounts(text)["hidden_accounts"] == 1
+
+
+def test_the_state_changes_with_a_new_row_of_the_history_and_not_with_its_order():
+    state = parse_accounts(MASKED)["accounts_state"]
+    lines = MASKED.splitlines(keepends=True)
+    rows = slice(
+        lines.index("  Accounts History\n") + 1, lines.index("  Active Sessions: 0\n") - 1
+    )
+    reordered = lines[: rows.start] + lines[rows][::-1] + lines[rows.stop :]
+    assert parse_accounts("".join(reordered))["accounts_state"] == state
+    removed = "  1,action_account_remove,2026-04-02 10:00:00,1000,accounts,6\n"
+    added = MASKED.replace("accounts,5\n", "accounts,5\n" + removed)
+    assert parse_accounts(added)["accounts_state"] != state
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        "",
+        "  Accounts History\n\n",
+        "  Accounts History\n  not a row\n  1,action_account_add,t,1,accounts,0\n",
+    ],
+)
+def test_masked_accounts_without_a_history_have_no_state(history):
+    text = "  Accounts: 1\n    Account {name=XXXXXXXXX, type=com.google}\n\n" + history
+    document = parse_accounts(text)
+    assert document["accounts"] == []
+    assert document["hidden_accounts"] == 1
+    assert "accounts_state" not in document
+    assert document["note"] == (
+        "the device hides the names of its accounts and prints no history of them, so banksman"
+        " cannot tell when they change"
+    )
+
+
+def test_accounts_whose_names_show_have_no_state():
+    assert parse_accounts(DUMPSYS + "  Accounts History\n  1,a,t,1,accounts,0\n") == {
+        "accounts": ["qa-primary@example.test", "qa-secondary@example.test", "work@example.test"]
+    }
 
 
 def test_properties():
