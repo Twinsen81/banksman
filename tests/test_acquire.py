@@ -10,7 +10,7 @@ from helpers import age_lease, hook, table_rows, work_in, write_config
 
 from banksman import cli
 from banksman.cli import main
-from banksman.inventory import Decisions, Inventory, save_inventory
+from banksman.inventory import Decisions, HiddenNames, Inventory, save_inventory
 from banksman.lease import Holder, SerialSeen
 from banksman.store import Store
 from banksman.system import Machine
@@ -653,6 +653,45 @@ def test_status_shows_the_accounts_of_a_lease(capsys, config_path):
     assert main(["status", "--json"]) == 0
     shown = {each["resource"]: each for each in json.loads(capsys.readouterr().out)["resources"]}
     assert shown["R5CR0001"]["lease"]["accounts"] == ["qa@example.test"]
+
+
+def test_the_names_typed_for_hidden_accounts_count_while_the_accounts_do_not_change(
+    capsys, config_path
+):
+    def device(state):
+        instance = {
+            "name": "R5CR0004",
+            "facts": {"form": "phone", "running": True, "serial": "R5CR0004"},
+            "accounts": [],
+            "hidden_accounts": 1,
+            "accounts_state": state,
+        }
+        found = json.dumps({"schema": 1, "instances": [instance]})
+        write_config(
+            config_path,
+            "[holder]\nagents = []\n"
+            f"[kinds.device]\ndiscover = {json.dumps(hook(PRINT_ARGUMENT, found))}\n",
+        )
+
+    save_inventory(
+        Inventory(
+            kinds={"device": Decisions(allowed=("R5CR0004",))},
+            accounts=Decisions(allowed=("qa@example.test",)),
+            hidden={"R5CR0004": HiddenNames(("qa@example.test",), "s1")},
+        )
+    )
+    device("s1")
+    status, values, _ = acquire(capsys, "--where", "form=phone", "--accounts", "1")
+    assert (status, values["ACCOUNTS"]) == (0, "qa@example.test")
+    assert main(["release", "--lease", values["LEASE"]]) == 0
+    capsys.readouterr()
+    # An account on the device changed: its accounts are not known now.
+    device("s2")
+    status, _, err = acquire(capsys, "--where", "form=phone", "--accounts", "1")
+    assert status == 1
+    assert "with 1 allowed accounts signed in" in err
+    status, values, _ = acquire(capsys, "--where", "form=phone")
+    assert (status, values["RESOURCE"]) == (0, "R5CR0004")
 
 
 @pytest.mark.parametrize(

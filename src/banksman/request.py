@@ -25,6 +25,7 @@ from banksman.discovery import (
     TAG,
     FactValue,
     Found,
+    accounts_of,
     serials_seen,
 )
 from banksman.discovery import discover as discover_now
@@ -218,9 +219,10 @@ def search(
             accounts = None
             # Whether an allowed account is signed in now. When the accounts are not known, the
             # fact is left out, so that no clause on it matches.
-            if instance.accounts is not None:
+            signed_in = accounts_of(instance, inventory)
+            if signed_in is not None:
                 accounts = tuple(
-                    sorted(name for name in instance.accounts if inventory.allows_account(name))
+                    sorted(name for name in signed_in if inventory.allows_account(name))
                 )
                 facts[ACCOUNT] = bool(accounts)
             tags = inventory.tags_of(instance.name)

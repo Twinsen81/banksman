@@ -1,11 +1,21 @@
 import json
+from dataclasses import replace
 
 import pytest
 from helpers import hook
 
 from banksman import android, discovery
 from banksman.config import Config, Kind
-from banksman.discovery import MAX_NOTE_LENGTH, Found, Instance, parse, serial_now, serials_seen
+from banksman.discovery import (
+    MAX_NOTE_LENGTH,
+    Found,
+    Instance,
+    accounts_of,
+    parse,
+    serial_now,
+    serials_seen,
+)
+from banksman.inventory import HiddenNames, Inventory
 from banksman.lease import SerialSeen
 
 
@@ -125,6 +135,47 @@ def test_accounts_that_are_not_valid_are_left_out_and_unknown_accounts_stay_unkn
     accounts = {instance.name: instance.accounts for instance in found.instances}
     assert accounts == {"a": ("qa@example.test",), "b": None, "c": None, "d": None}
     assert "bad name" not in " ".join(found.notes)
+
+
+def test_hidden_accounts_and_the_state_of_the_accounts():
+    found = parse(
+        "device",
+        document(
+            {"name": "a", "accounts": [], "hidden_accounts": 1, "accounts_state": "s1"},
+            {"name": "b", "accounts": ["qa@example.test"], "hidden_accounts": -1},
+            {"name": "c", "accounts": [], "hidden_accounts": True},
+            {"name": "d", "accounts": [], "hidden_accounts": 2, "accounts_state": "a b"},
+            {"name": "e", "hidden_accounts": 1, "accounts_state": "s1"},
+        ),
+    )
+    shown = {each.name: (each.accounts, each.hidden, each.state) for each in found.instances}
+    assert shown == {
+        "a": ((), 1, "s1"),
+        # A count that is not valid makes the accounts unknown.
+        "b": (None, 0, None),
+        "c": (None, 0, None),
+        # A state that is not valid is left out.
+        "d": ((), 2, None),
+        # Without a list of accounts, they are not known, hidden or not.
+        "e": (None, 0, None),
+    }
+    assert found.notes == (
+        "b: hidden_accounts is not a valid number, so its accounts are not known",
+        "c: hidden_accounts is not a valid number, so its accounts are not known",
+        "d: accounts_state is not valid, so it is left out",
+    )
+
+
+def test_the_typed_names_count_only_for_the_same_number_and_state():
+    instance = Instance("a", accounts=("qa@example.test",), hidden=1, state="s1")
+    typed = Inventory(hidden={"a": HiddenNames(("qa-2@example.test",), "s1")})
+    assert accounts_of(instance, typed) == ("qa@example.test", "qa-2@example.test")
+    assert accounts_of(replace(instance, state="s2"), typed) is None
+    assert accounts_of(replace(instance, state=None), typed) is None
+    assert accounts_of(replace(instance, hidden=2), typed) is None
+    assert accounts_of(replace(instance, name="b"), typed) is None
+    assert accounts_of(Instance("a", accounts=("qa@example.test",)), typed) == ("qa@example.test",)
+    assert accounts_of(Instance("a"), typed) is None
 
 
 def test_notes_are_made_safe():

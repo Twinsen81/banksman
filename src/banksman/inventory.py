@@ -35,13 +35,24 @@ _HEADER = """\
 #
 # Under [tags], each tag names the resources that its patterns match, for example
 # lab = ["qa_*"]. A request asks for a tag with --where tag=lab. A tag gives no access.
+#
+# Under [hidden_accounts], each instance that hides the names of its accounts has the names that
+# you typed for them, and the state of its accounts then. banksman uses the names while the
+# state stays the same, and only for the accounts under "allowed".
 """
 _MAX_PATTERNS = 100
+_MAX_HIDDEN = 100
 _MAX_PATTERN_LENGTH = 256
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 TAG_RULE = (
     "a tag starts with a lowercase letter, has only lowercase letters, digits, '_', and '-',"
     " and has at most 32 characters"
+)
+# The state of the accounts on an instance, from its discovery.
+ACCOUNTS_STATE = re.compile(r"[A-Za-z0-9._:+/=-]{1,128}")
+ADDRESS_RULE = (
+    "an address such as qa@example.test, with only letters, digits, and the characters . _ : @"
+    " + -"
 )
 PATTERN_RULE = (
     f"a name pattern has 1 to {_MAX_PATTERN_LENGTH} characters and no control characters,"
@@ -60,11 +71,22 @@ class Decisions:
 
 
 @dataclass(frozen=True)
+class HiddenNames:
+    """The names that the operator typed for the accounts whose names an instance hides, and
+    the state of the accounts on the instance then."""
+
+    names: tuple[str, ...]
+    state: str
+
+
+@dataclass(frozen=True)
 class Inventory:
     kinds: Mapping[str, Decisions] = field(default_factory=dict)
     accounts: Decisions = Decisions()
     # Each tag and the name patterns of the resources that have it.
     tags: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # For each instance that hides the names of its accounts.
+    hidden: Mapping[str, HiddenNames] = field(default_factory=dict)
 
     def allows(self, kind: str, name: str) -> bool:
         return name in self.kinds.get(kind, Decisions()).allowed
@@ -82,6 +104,18 @@ class Inventory:
 
     def allows_account(self, name: str) -> bool:
         return name in self.accounts.allowed
+
+    def typed_names(self, instance: str, count: int, state: str | None) -> tuple[str, ...] | None:
+        """Return the names that the operator typed for the hidden accounts on an instance, or
+        None when there are none for this number of accounts and this state of them.
+
+        The device does not show the names, so only the state can tell that an account has
+        changed since then.
+        """
+        typed = self.hidden.get(instance)
+        if typed is None or state is None or typed.state != state or len(typed.names) != count:
+            return None
+        return typed.names
 
     def tags_of(self, name: str) -> tuple[str, ...]:
         return tuple(sorted(tag for tag, patterns in self.tags.items() if matches(patterns, name)))
@@ -161,6 +195,13 @@ def to_toml(inventory: Inventory) -> str:
     for kind in sorted(inventory.kinds):
         sections.append(_section(f"kinds.{kind}", inventory.kinds[kind]))
     sections.append(_section("accounts", inventory.accounts))
+    for instance in sorted(inventory.hidden):
+        typed = inventory.hidden[instance]
+        sections.append(
+            f"[hidden_accounts.{json.dumps(instance)}]\n"
+            f"names = {_list(typed.names)}\n"
+            f"state = {json.dumps(typed.state)}\n"
+        )
     sections.append(
         "[tags]\n"
         + "".join(f"{tag} = {_list(inventory.tags[tag])}\n" for tag in sorted(inventory.tags))
@@ -187,6 +228,16 @@ def matches(patterns: Sequence[str], name: str) -> bool:
 
 def valid_tag(tag: str) -> bool:
     return KIND_NAME.fullmatch(tag) is not None
+
+
+def valid_address(name: str) -> bool:
+    """Whether a name that the operator typed for a hidden account can be the address of an
+    account, and is not a mask such as xx@xxxxx.xxx."""
+    return (
+        RESOURCE_NAME.fullmatch(name) is not None
+        and "@" in name[1:-1]
+        and any(c.isalnum() and c not in "xX" for c in name)
+    )
 
 
 def valid_pattern(pattern: str) -> bool:
@@ -276,7 +327,7 @@ class _Invalid(Exception):
 
 
 def _inventory(data: dict[str, object]) -> Inventory:
-    _check_keys(data, None, ("kinds", "accounts", "tags"))
+    _check_keys(data, None, ("kinds", "accounts", "tags", "hidden_accounts"))
     kinds = data.get("kinds", {})
     if not isinstance(kinds, dict):
         raise _Invalid("kinds", "must be a table")
@@ -287,9 +338,37 @@ def _inventory(data: dict[str, object]) -> Inventory:
         kinds={name: _decisions(value, f"kinds.{name}") for name, value in kinds.items()},
         accounts=_decisions(data.get("accounts", {}), "accounts"),
         tags=_tags(data.get("tags", {})),
+        hidden=_hidden(data.get("hidden_accounts", {})),
     )
     _check_unique(inventory)
     return inventory
+
+
+def _hidden(value: object) -> dict[str, HiddenNames]:
+    if not isinstance(value, dict):
+        raise _Invalid("hidden_accounts", "must be a table")
+    hidden = {}
+    for instance, typed in value.items():
+        where = f"hidden_accounts.{instance}"
+        if RESOURCE_NAME.fullmatch(instance) is None:
+            raise _Invalid(where, "is not a valid resource name")
+        if not isinstance(typed, dict):
+            raise _Invalid(where, "must be a table")
+        _check_keys(typed, where, ("names", "state"))
+        names = typed.get("names")
+        if (
+            not isinstance(names, list)
+            or not 1 <= len(names) <= _MAX_HIDDEN
+            or not all(isinstance(name, str) and valid_address(name) for name in names)
+        ):
+            raise _Invalid(f"{where}.names", f"must be a list of 1 to {_MAX_HIDDEN} addresses")
+        if len(set(names)) != len(names):
+            raise _Invalid(f"{where}.names", "has a name twice")
+        state = typed.get("state")
+        if not isinstance(state, str) or ACCOUNTS_STATE.fullmatch(state) is None:
+            raise _Invalid(f"{where}.state", "must be the state from a discovery")
+        hidden[instance] = HiddenNames(tuple(names), state)
+    return hidden
 
 
 def _tags(value: object) -> dict[str, tuple[str, ...]]:

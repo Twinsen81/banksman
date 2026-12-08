@@ -195,6 +195,7 @@ SHAPES: dict[str, Any] = {
                 "before": str,
                 "facts": dict,
                 "accounts_known": bool,
+                "hidden_accounts": int,
                 "note": TEXT,
             }
         ],
@@ -206,6 +207,7 @@ SHAPES: dict[str, Any] = {
             "kinds": MapOf(DECISIONS),
             "accounts": DECISIONS,
             "tags": MapOf([str]),
+            "hidden_accounts": MapOf({"names": [str], "state": str}),
         },
     },
     "admin doctor": {

@@ -9,6 +9,7 @@ too.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pwd
 import re
@@ -60,6 +61,11 @@ _MDNS = re.compile(
 _PROPERTY = re.compile(r"^\[([^\]]+)\]: \[(.*)\]$")
 _ACCOUNTS_HEADER = re.compile(r"^\s*Accounts: [0-9]+\s*$")
 _ACCOUNT = re.compile(r"^\s*Account \{name=(?P<name>.*), type=(?P<type>[^,}]*)\}\s*$")
+# The history of the accounts that the account manager prints after them. Each row has the id of
+# an account, an action such as action_account_add, a time, a uid, a table, and a key, and no
+# name.
+_HISTORY_HEADER = re.compile(r"^\s*Accounts History\s*$")
+_HISTORY_ROW = re.compile(r"^\s*-?[0-9]+,[A-Za-z_]+,[^,]*,-?[0-9]+,[A-Za-z_]*,-?[0-9]+\s*$")
 _API = re.compile(r"android-([0-9]+)(?![0-9])")
 # The time of the last input in the uptime of the device, in milliseconds, as the power manager
 # prints it. Newer versions add "(excludingAttention)" to the name, and many add how long ago it
@@ -343,13 +349,20 @@ def avd_home(settings: Android) -> Path:
     return _home() / ".android" / "avd" if settings.avd_home is None else settings.avd_home
 
 
-def parse_accounts(text: str) -> tuple[list[str] | None, str | None]:
-    """Return the Google accounts in the output of `dumpsys account`, and a note.
+def parse_accounts(text: str) -> Document:
+    """Return the Google accounts in the output of `dumpsys account`, as a discover document
+    gives them.
 
     The output is not a stable interface. When it has no list of accounts, the accounts are
     unknown, never an empty list, so the device is not offered for work that needs an account.
+    Some devices print a mask instead of each name, such as XXXXXXXXX. Such an account is
+    counted in `hidden_accounts` and never listed, because two devices that print one mask do
+    not share an account. `accounts_state` then changes whenever the history of the accounts
+    on the device changes, so that the names that the operator typed for them stop counting
+    when an account is added, removed, or changed.
     """
     names: list[str] = []
+    hidden = 0
     found_list = False
     in_list = False
     for line in text.splitlines():
@@ -360,11 +373,57 @@ def parse_accounts(text: str) -> tuple[list[str] | None, str | None]:
         if match is None:
             in_list = False
             continue
-        if match["type"].strip() == GOOGLE_ACCOUNT_TYPE and match["name"] not in names:
+        if match["type"].strip() != GOOGLE_ACCOUNT_TYPE:
+            continue
+        if _masked(match["name"]):
+            hidden += 1
+        elif match["name"] not in names:
             names.append(match["name"])
     if not found_list:
-        return None, "cannot read the accounts: dumpsys account printed no list of accounts"
-    return names, None
+        return {
+            "accounts": None,
+            "note": "cannot read the accounts: dumpsys account printed no list of accounts",
+        }
+    document: Document = {"accounts": names}
+    if hidden:
+        document["hidden_accounts"] = hidden
+        state = _accounts_state(text)
+        if state is None:
+            document["note"] = (
+                "the device hides the names of its accounts and prints no history of them, so"
+                " banksman cannot tell when they change"
+            )
+        else:
+            document["accounts_state"] = state
+    return document
+
+
+def _masked(name: str) -> bool:
+    # The name of a Google account is an address. Android replaces each letter and digit with x
+    # where a name must not show, and some devices print one fixed text instead of every name.
+    return "@" not in name or not any(c.isalnum() and c not in "xX" for c in name)
+
+
+def _accounts_state(text: str) -> str | None:
+    """Return a value that changes whenever a row is added to the history of the accounts, or
+    None when the output has no row of it.
+
+    The account manager adds a row when an account is added, removed, or renamed, and keeps
+    the last 64 rows. A device without rows cannot show a change, so it has no state.
+    """
+    rows: list[str] = []
+    in_history = False
+    for line in text.splitlines():
+        if _HISTORY_HEADER.match(line):
+            in_history = True
+        elif in_history and _HISTORY_ROW.match(line):
+            rows.append(line.strip())
+        else:
+            in_history = False
+    if not rows:
+        return None
+    # Sorted, because the order of two rows with the same time can change between two outputs.
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()[:32]
 
 
 def parse_input_age(text: str) -> int | None:
@@ -469,8 +528,7 @@ def _accounts(run: Run, adb: str, serial: str) -> Document:
         output = run(_adb(adb, serial, "shell", "dumpsys", "account"), ADB_TIMEOUT_SECONDS)
     except AndroidError as exc:
         return {"accounts": None, "note": f"cannot read the accounts: {exc}"}
-    accounts, note = parse_accounts(output)
-    return {"accounts": accounts} if note is None else {"accounts": accounts, "note": note}
+    return parse_accounts(output)
 
 
 def _input_age(run: Run, adb: str, serial: str) -> int | None:

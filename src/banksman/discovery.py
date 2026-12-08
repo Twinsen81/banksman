@@ -6,6 +6,8 @@ A hook prints one JSON document, and a preset returns the same document:
      "instances": [{"name": "R5CR1234ABC",
                     "facts": {"form": "phone", "api": 35},
                     "accounts": ["qa@example.test"],
+                    "hidden_accounts": 1,
+                    "accounts_state": "9c1d42...",
                     "note": "..."}],
      "notes": ["..."]}
 
@@ -26,6 +28,7 @@ from banksman import android, emulator, hooks, remote, trace
 from banksman.config import ANDROID_DEVICE, ANDROID_EMULATOR, ANDROID_REMOTE, Config, Kind
 from banksman.errors import BanksmanError
 from banksman.identity import StartedBy
+from banksman.inventory import ACCOUNTS_STATE, Inventory
 from banksman.lease import RESOURCE_NAME, SerialSeen
 from banksman.sanitize import clean
 
@@ -71,6 +74,11 @@ class Instance:
     unmanaged: bool = False
     # For an unmanaged emulator, the agent process that started it, when banksman finds one.
     started_by: StartedBy | None = None
+    # How many more accounts are on the instance whose names it hides, and a value that changes
+    # whenever its accounts change, or None. The operator types the names in discover, and
+    # banksman uses them while the state stays the same.
+    hidden: int = 0
+    state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -278,10 +286,14 @@ def _instance(kind: str, data: object, notes: list[str], paid: bool) -> Instance
     facts[KIND] = kind
     facts[PAID] = paid
     note = data.get("note")
+    accounts = _accounts(name, data.get("accounts"), notes)
+    hidden, state = (0, None) if accounts is None else _hidden(name, data, notes)
     return Instance(
         name=name,
         facts=facts,
-        accounts=_accounts(name, data.get("accounts"), notes),
+        accounts=None if hidden is None else accounts,
+        hidden=hidden or 0,
+        state=state,
         note=note_text(note) if isinstance(note, str) and note.strip() else None,
     )
 
@@ -333,6 +345,38 @@ def _accounts(name: str, raw: object, notes: list[str]) -> tuple[str, ...] | Non
             f"{name}: {left_out} account names are not valid resource names, so they are left out"
         )
     return tuple(dict.fromkeys(valid))
+
+
+def _hidden(name: str, data: dict[str, Any], notes: list[str]) -> tuple[int | None, str | None]:
+    """Return how many accounts on an instance have hidden names, and its accounts state.
+
+    A count that is not valid makes the accounts unknown (None), because the instance has
+    accounts that banksman cannot count. A state that is not valid is left out, so the names
+    that the operator typed for the hidden accounts do not count.
+    """
+    hidden = data.get("hidden_accounts", 0)
+    if isinstance(hidden, bool) or not isinstance(hidden, int) or not 0 <= hidden <= _MAX_ACCOUNTS:
+        notes.append(
+            f"{name}: hidden_accounts is not a valid number, so its accounts are not known"
+        )
+        return None, None
+    state = data.get("accounts_state")
+    if state is not None and not (isinstance(state, str) and ACCOUNTS_STATE.fullmatch(state)):
+        notes.append(f"{name}: accounts_state is not valid, so it is left out")
+        state = None
+    return hidden, state
+
+
+def accounts_of(instance: Instance, inventory: Inventory) -> tuple[str, ...] | None:
+    """Return the accounts on an instance: the names that it shows, and the names that the
+    operator typed for the accounts whose names it hides. None when they are not known, also
+    when the names that the operator typed are for another state of its accounts."""
+    if instance.accounts is None or not instance.hidden:
+        return instance.accounts
+    typed = inventory.typed_names(instance.name, instance.hidden, instance.state)
+    if typed is None:
+        return None
+    return tuple(dict.fromkeys((*instance.accounts, *typed)))
 
 
 def _texts(raw: object) -> list[str]:

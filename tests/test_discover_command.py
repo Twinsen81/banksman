@@ -5,7 +5,13 @@ from helpers import hook, table_rows, write_config
 
 from banksman import cli
 from banksman.cli import main
-from banksman.inventory import Decisions, Inventory, load_inventory, save_inventory
+from banksman.inventory import (
+    Decisions,
+    HiddenNames,
+    Inventory,
+    load_inventory,
+    save_inventory,
+)
 
 PRINT_ARGUMENT = "import sys; print(sys.argv[1])"
 
@@ -512,3 +518,132 @@ def test_a_refusal_under_one_kind_holds_for_every_kind(capsys, config_path):
         "rack": Decisions(allowed=("b",)),
     }
 
+
+
+# Some devices hide the names of their accounts. The operator types them, and banksman uses them
+# while the state of the accounts on the device stays the same.
+HIDING = [
+    {
+        "name": "R5CR0001",
+        "facts": {"model": "YAL-L41"},
+        "accounts": [],
+        "hidden_accounts": 1,
+        "accounts_state": "s1",
+    }
+]
+TYPED = HiddenNames(("qa-1@example.test",), "s1")
+
+
+def hiding(config_path, state="s1"):
+    configure(
+        config_path,
+        [{**HIDING[0], "accounts_state": state}],
+        preselect=["R5CR*"],
+        accounts=["qa-*@example.test"],
+    )
+
+
+def test_the_operator_types_the_names_of_hidden_accounts(
+    capsys, config_path, inventory_path, monkeypatch
+):
+    hiding(config_path)
+    answers(monkeypatch, "", "qa", "xx@xxxxx.xxx", "qa-1@example.test", "", "y")
+    assert main(["admin", "discover"]) == 0
+    out = unwrapped(capsys.readouterr().out)
+    assert "R5CR0001  new     YAL-L41  1 hidden\n" in out
+    assert "R5CR0001 hides the names of 1 account. Type the address of each" in out
+    assert out.count("That is not an address. Type an address such as qa@example.test") == 2
+    assert "Accounts: agents may use qa-1@example.test." in out
+    assert (
+        "banksman uses the addresses typed for the hidden accounts on R5CR0001 until an account"
+        " on it is added, removed, or changed. It cannot check the addresses."
+    ) in out
+    inventory = load_inventory()
+    assert inventory.hidden == {"R5CR0001": TYPED}
+    assert inventory.accounts.allowed == ("qa-1@example.test",)
+
+
+def test_without_typed_names_the_accounts_stay_unknown(capsys, config_path, monkeypatch):
+    hiding(config_path)
+    answers(monkeypatch, "", "", "y")
+    assert main(["admin", "discover"]) == 0
+    out = unwrapped(capsys.readouterr().out)
+    assert (
+        "R5CR0001 hides the names of its accounts, and no addresses are typed for them, so it is"
+        " not offered for work that needs an account."
+    ) in out
+    assert load_inventory().hidden == {}
+
+
+def test_the_typed_names_are_kept_while_the_accounts_do_not_change(capsys, config_path):
+    save_inventory(
+        Inventory(
+            kinds={"lab": Decisions(allowed=("R5CR0001",))},
+            accounts=Decisions(allowed=("qa-1@example.test",)),
+            hidden={"R5CR0001": TYPED, "R5CR0009": TYPED},
+        )
+    )
+    hiding(config_path)
+    shown = run_json(capsys, "--yes")
+    assert shown["instances"][0]["accounts_known"] is True
+    assert shown["instances"][0]["hidden_accounts"] == 1
+    assert shown["accounts"] == [
+        {"name": "qa-1@example.test", "on": ["R5CR0001"], "selected": True}
+    ]
+    hidden = {"names": ["qa-1@example.test"], "state": "s1"}
+    assert shown["inventory"]["hidden_accounts"] == {"R5CR0001": hidden, "R5CR0009": hidden}
+    # An account on the device changed, so the names do not count. A device that this run does
+    # not see keeps its names.
+    hiding(config_path, state="s2")
+    shown = run_json(capsys, "--yes")
+    assert shown["instances"][0]["accounts_known"] is False
+    assert shown["accounts"] == []
+    assert shown["inventory"]["hidden_accounts"] == {"R5CR0009": hidden}
+    assert load_inventory().hidden == {"R5CR0009": TYPED}
+
+
+@pytest.mark.parametrize(
+    ("replies", "typed"),
+    [
+        (["", "", "", "y"], TYPED),
+        (["", "n", "qa-2@example.test", "", "y"], HiddenNames(("qa-2@example.test",), "s1")),
+    ],
+)
+def test_the_operator_keeps_or_replaces_the_typed_names(
+    capsys, config_path, monkeypatch, replies, typed
+):
+    save_inventory(Inventory(hidden={"R5CR0001": TYPED}))
+    hiding(config_path)
+    answers(monkeypatch, *replies)
+    assert main(["admin", "discover"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "R5CR0001 hides the names of its accounts. Keep the addresses qa-1@example.test that"
+        " were typed for them? [Y/n]"
+    ) in out
+    assert load_inventory().hidden == {"R5CR0001": typed}
+
+
+def test_the_operator_types_the_names_again_when_the_accounts_changed(
+    capsys, config_path, monkeypatch
+):
+    save_inventory(Inventory(hidden={"R5CR0001": TYPED}))
+    hiding(config_path, state="s2")
+    answers(monkeypatch, "", "qa-1@example.test", "", "y")
+    assert main(["admin", "discover"]) == 0
+    out = unwrapped(capsys.readouterr().out)
+    assert "The addresses typed before do not count, because an account on it changed" in out
+    assert load_inventory().hidden == {"R5CR0001": HiddenNames(("qa-1@example.test",), "s2")}
+
+
+def test_hidden_accounts_without_a_state_cannot_have_names(capsys, config_path, monkeypatch):
+    instance = {key: value for key, value in HIDING[0].items() if key != "accounts_state"}
+    configure(config_path, [instance], preselect=["R5CR*"])
+    answers(monkeypatch, "", "y")
+    assert main(["admin", "discover"]) == 0
+    out = unwrapped(capsys.readouterr().out)
+    assert "Account 1 of 1" not in out
+    assert (
+        "R5CR0001 hides the names of its accounts and shows no history of them, so banksman"
+        " cannot tell when they change. It is not offered for work that needs an account."
+    ) in out

@@ -54,6 +54,7 @@ from banksman.discovery import (
     FactValue,
     Found,
     Instance,
+    accounts_of,
     discover,
     note_text,
     serial_now,
@@ -63,9 +64,11 @@ from banksman.errors import BanksmanError
 from banksman.history import EVENTS, GUARD, Event, History, LogError
 from banksman.identity import agent_session, find_agent, find_holder, session_of
 from banksman.inventory import (
+    ADDRESS_RULE,
     PATTERN_RULE,
     TAG_RULE,
     Decisions,
+    HiddenNames,
     Inventory,
     add_tags,
     decide,
@@ -75,6 +78,7 @@ from banksman.inventory import (
     preselected,
     remove_tags,
     save_inventory,
+    valid_address,
     valid_pattern,
     valid_tag,
 )
@@ -3130,9 +3134,15 @@ def _cmd_admin_discover(args: argparse.Namespace) -> int:
     if interactive and instances:
         _choose(instances, "instances", lambda: _print_found(found, instances, notes=False))
     chosen = [choice for choice in instances if choice.selected]
+    # The names typed for the hidden accounts of an instance that this run sees are replaced:
+    # an instance that is not selected, or whose accounts changed, keeps none.
+    seen = {choice.name for choice in instances}
+    hidden = {name: typed for name, typed in inventory.hidden.items() if name not in seen}
+    hidden.update(_hidden_names(chosen, inventory, interactive))
+    known = replace(inventory, hidden=hidden)
     hosts: dict[str, list[str]] = {}
     for choice in chosen:
-        for account in choice.instance.accounts or ():  # type: ignore[union-attr]
+        for account in accounts_of(_instance(choice), known) or ():
             hosts.setdefault(account, []).append(choice.name)
     accounts = [
         _Choice(
@@ -3168,6 +3178,7 @@ def _cmd_admin_discover(args: argparse.Namespace) -> int:
             refuse_unselected=interactive,
         ),
         tags=inventory.tags,
+        hidden=hidden,
     )
     shown = {(choice.kind, choice.name) for choice in instances}
     missing = [
@@ -3192,7 +3203,7 @@ def _cmd_admin_discover(args: argparse.Namespace) -> int:
                 "schema": OUTPUT_SCHEMA,
                 "inventory_path": str(path),
                 "written": write,
-                "instances": [_instance_json(choice) for choice in instances],
+                "instances": [_instance_json(choice, updated) for choice in instances],
                 "accounts": [
                     {"name": choice.name, "on": list(choice.hosts), "selected": choice.selected}
                     for choice in accounts
@@ -3214,6 +3225,10 @@ def _cmd_admin_discover(args: argparse.Namespace) -> int:
                         "refused": list(updated.accounts.refused),
                     },
                     "tags": {tag: list(patterns) for tag, patterns in sorted(updated.tags.items())},
+                    "hidden_accounts": {
+                        name: {"names": list(typed.names), "state": typed.state}
+                        for name, typed in sorted(updated.hidden.items())
+                    },
                 },
             }
         )
@@ -3223,6 +3238,75 @@ def _cmd_admin_discover(args: argparse.Namespace) -> int:
         # when discover writes the tags that it read at its start.
         _print_untagged(updated if write else inventory, kinds)
     return 0
+
+
+def _hidden_names(
+    chosen: Sequence[_Choice], inventory: Inventory, interactive: bool
+) -> dict[str, HiddenNames]:
+    """Return the names for the hidden accounts on the selected instances: typed now, or kept
+    from the inventory while the state of the accounts is the same.
+
+    An instance without a state cannot show that its accounts changed, so it gets no names.
+    """
+    typed = {}
+    for choice in chosen:
+        instance = _instance(choice)
+        if instance.accounts is None or not instance.hidden or instance.state is None:
+            continue
+        kept = inventory.typed_names(choice.name, instance.hidden, instance.state)
+        if interactive:
+            changed = kept is None and choice.name in inventory.hidden
+            names = _ask_hidden_names(choice.name, instance, kept, changed)
+        else:
+            names = kept
+        if names is not None:
+            typed[choice.name] = HiddenNames(names, instance.state)
+    return typed
+
+
+def _ask_hidden_names(
+    name: str, instance: Instance, kept: tuple[str, ...] | None, changed: bool
+) -> tuple[str, ...] | None:
+    """Ask for the address of each hidden account on an instance. Return None when the person
+    types none, so that the accounts on the instance stay unknown.
+
+    `changed` says that the addresses typed before do not count, because the accounts changed.
+    """
+    count = instance.hidden
+    print()
+    if kept is not None:
+        answer = _ask(
+            clean(
+                f"{name} hides the names of its accounts. Keep the addresses {', '.join(kept)}"
+                " that were typed for them? [Y/n] "
+            )
+        )
+        if answer.strip().lower() not in ("n", "no"):
+            return kept
+    accounts = "1 account" if count == 1 else f"{count} accounts"
+    before = (
+        " The addresses typed before do not count, because an account on it changed since then."
+        if changed
+        else ""
+    )
+    _say(
+        f"{name} hides the names of {accounts}.{before} Type the address of each, as the"
+        " settings of the device show it. banksman cannot check the addresses: it checks only"
+        f" their number, and it stops using them when an account on {name} is added, removed,"
+        " or changed. Press Enter without an address to leave the accounts unknown."
+    )
+    names: list[str] = []
+    while len(names) < count:
+        answer = _ask(f"Account {len(names) + 1} of {count}: ").strip()
+        if not answer:
+            return None
+        if not valid_address(answer):
+            print(f"That is not an address. Type {ADDRESS_RULE}")
+        elif answer in names or answer in (instance.accounts or ()):
+            print(f"{answer} is typed already.")
+        else:
+            names.append(answer)
+    return tuple(names)
 
 
 def _discovered_kinds(config: Config, only: str | None) -> list[Kind]:
@@ -3360,7 +3444,7 @@ def _print_instances(rows: Sequence[tuple[int, _Choice]], common: Mapping[str, F
                 choice.name,
                 _BEFORE[choice.before],
                 *(_column_text(instance.facts, key) for key, _ in columns),
-                "?" if instance.accounts is None else str(len(instance.accounts)),
+                _accounts_text(instance),
                 "  ".join(details),
             ]
         )
@@ -3369,6 +3453,15 @@ def _print_instances(rows: Sequence[tuple[int, _Choice]], common: Mapping[str, F
         header.pop()
         lines = [line[:-1] for line in lines]
     _print_table(header, lines)
+
+
+def _accounts_text(instance: Instance) -> str:
+    if instance.accounts is None:
+        return "?"
+    if not instance.hidden:
+        return str(len(instance.accounts))
+    shown = f"{len(instance.accounts)}+" if instance.accounts else ""
+    return f"{shown}{instance.hidden} hidden"
 
 
 def _print_accounts(accounts: Sequence[_Choice]) -> None:
@@ -3467,10 +3560,33 @@ def _print_summary(
                 f"{_names(names)} (kind {kind_name}) are allowed but not offered now. They stay"
                 " allowed."
             )
+    for choice in chosen:
+        instance = _instance(choice)
+        if instance.accounts is None or not instance.hidden:
+            continue
+        if instance.state is None:
+            _say(
+                f"{choice.name} hides the names of its accounts and shows no history of them, so"
+                " banksman cannot tell when they change. It is not offered for work that needs"
+                " an account."
+            )
+        elif accounts_of(instance, updated) is None:
+            _say(
+                f"{choice.name} hides the names of its accounts, and no addresses are typed for"
+                " them, so it is not offered for work that needs an account. banksman admin"
+                " discover asks for them in a terminal, without --yes."
+            )
+        else:
+            _say(
+                f"banksman uses the addresses typed for the hidden accounts on {choice.name} until"
+                " an account on it is added, removed, or changed. It cannot check the addresses."
+            )
     unknown = _by_kind(
         (choice.kind, choice.name)
         for choice in chosen
-        if choice.kind is not None and _instance(choice).accounts is None
+        if choice.kind is not None
+        and accounts_of(_instance(choice), updated) is None
+        and not _instance(choice).hidden
     )
     for kind_name, names in unknown.items():
         if len(names) == 1:
@@ -3504,7 +3620,7 @@ def _print_summary(
     refused = {choice.name for choice in accounts if not choice.selected}
     exposed: dict[str, int] = {}
     for choice in chosen:
-        count = sum(account in refused for account in _instance(choice).accounts or ())
+        count = sum(account in refused for account in accounts_of(_instance(choice), updated) or ())
         if count:
             exposed[choice.name] = count
     if len(exposed) == 1:
@@ -3600,9 +3716,8 @@ def _names(names: Sequence[str]) -> str:
     return ", ".join(names) if names else "none"
 
 
-def _instance_json(choice: _Choice) -> dict[str, object]:
-    instance = choice.instance
-    assert instance is not None
+def _instance_json(choice: _Choice, inventory: Inventory) -> dict[str, object]:
+    instance = _instance(choice)
     return {
         "kind": choice.kind,
         "name": choice.name,
@@ -3612,7 +3727,8 @@ def _instance_json(choice: _Choice) -> dict[str, object]:
         # Only whether the accounts are known: the addresses of an instance that is not
         # selected are often personal, so only the accounts list shows addresses, and only
         # those on the selected instances.
-        "accounts_known": instance.accounts is not None,
+        "accounts_known": accounts_of(instance, inventory) is not None,
+        "hidden_accounts": instance.hidden,
         "note": instance.note,
     }
 
