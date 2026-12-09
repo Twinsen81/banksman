@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+Hidden account names. Some devices print a mask such as `XXXXXXXXX` instead of the name of each
+account. banksman no longer takes the mask for an account, and `banksman admin discover` asks
+the operator for the addresses. The lease schema stays 12, and the output schema stays 6. An
+earlier banksman refuses an inventory that has the new table `[hidden_accounts]`, so upgrade
+every banksman on the machine before `admin discover` writes it, and remove the table before a
+downgrade.
+
 ### Added
 
 - `banksman admin discover` asks for the addresses of the accounts whose names a device hides.
@@ -717,6 +726,7 @@ entries below list the changes of the development before this release.
   its label from its caller. The stub for tests no longer passes the `BANKSMAN_HANDLE` of its
   caller to the command, as `banksman run` does not.
 
-[Unreleased]: https://github.com/Twinsen81/banksman/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Twinsen81/banksman/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Twinsen81/banksman/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Twinsen81/banksman/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Twinsen81/banksman/releases/tag/v0.1.0
