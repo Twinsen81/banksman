@@ -7,27 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The lease schema is now 13 for a new void reason, and banksman also reads lease files of schemas
-8 to 12, so an upgrade keeps the leases. The output schema stays 6. Upgrade every banksman on the
-machine before you set the new key: an earlier banksman refuses a configuration that has it.
-After the upgrade, save the guide for agents again.
+## [0.4.0] - 2026-12-23
+
+Operators can now set `max_emulators` in `[android]` to limit how many emulators run on a
+machine. The limit is off by default.
+
+The lease schema is now 13 for the new void reason `max_emulators`. banksman still reads
+schemas 8 to 12, so an upgrade keeps existing leases. The output schema stays 6. Upgrade
+all installations on the machine together. Earlier versions refuse schema 13 lease files and
+configurations with the new key. After the upgrade, save the guide for agents again.
 
 ### Added
 
-- A limit of the emulators that run. With `max_emulators` in the `[android]` table, for example
-  `max_emulators = 3`, a request gets an emulator that does not run only while fewer emulators
-  run or start on the machine. Every emulator counts, also one that banksman did not start. At
-  the limit, banksman first ends as many free emulators that it started as the request needs, those
-  without a lease for longest first, with the new void reason `max_emulators`, and never one that
-  the request itself needs. When there are too few, the request waits as for
-  a resource in use, and says that the limit is the reason. An emulator that runs is granted as
-  before. Without the key, there is no limit.
+- With `max_emulators = 3`, for example, banksman reserves space for at most three emulators
+  running or about to start. Emulators started outside banksman count toward the limit.
+  Requests can still use running emulators. To make room for a start, banksman stops only
+  emulators it started that have no lease and that the request can do without. It stops
+  those that have been free longest first. If it cannot make enough room, the request waits
+  as it would for a busy resource and reports the limit.
 
 ### Changed
 
-- The guide for agents tells an agent to name a kind in a request only when the task needs that
-  kind, so that the ranks of the operator decide between a physical device and an emulator, and
-  to ask for several devices in one request.
+- The guide asks agents to request several devices in one call and to specify a kind only
+  when the task requires it. This lets the operator use ranks to prefer physical devices
+  over emulators.
 
 ## [0.3.0] - 2026-12-09
 
@@ -748,7 +751,8 @@ entries below list the changes of the development before this release.
   its label from its caller. The stub for tests no longer passes the `BANKSMAN_HANDLE` of its
   caller to the command, as `banksman run` does not.
 
-[Unreleased]: https://github.com/Twinsen81/banksman/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Twinsen81/banksman/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Twinsen81/banksman/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Twinsen81/banksman/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Twinsen81/banksman/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Twinsen81/banksman/releases/tag/v0.1.0
