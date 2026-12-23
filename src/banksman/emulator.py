@@ -353,9 +353,9 @@ def running(system: System | None = None) -> dict[str, int]:
 
 def spare(
     kinds: Sequence[Kind], leased: Collection[str], now: float, system: System | None = None
-) -> tuple[Kind, Known] | None:
-    """Return the emulator without a lease that ends first when a request needs its place: of
-    those that banksman started, the one whose AVD has had no lease for longest.
+) -> list[tuple[Kind, Known]]:
+    """Return the emulators without a lease that may end when a request needs their places: those
+    that banksman started, the one whose AVD has had no lease for longest first.
 
     `leased` has the AVDs that have a lease file in any state, and `now` is the awake time. The
     caller holds the lock of the lease store.
@@ -375,7 +375,7 @@ def spare(
         since = each[1].free_since
         return now if since is None else since, each[1].resource
 
-    return min(found, key=free_since, default=None)
+    return sorted(found, key=free_since)
 
 
 def idle(

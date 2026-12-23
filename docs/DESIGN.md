@@ -1080,13 +1080,17 @@ holdings apart (section 9).
   kept lease keeps its place. banksman cannot stop a person or a script that starts an emulator
   without it, so more emulators than the limit can run.
 
-  When only the limit keeps a request from being met, banksman makes room: it ends the emulator
-  that it started and whose AVD has had no lease for longest, under a lease of its own as for
-  the free timeout, with the void reason `max_emulators`. It ends no emulator that it did not
-  start. While another command ends an emulator, it waits for that place instead. Without such
-  an emulator, the request waits as for a resource in use, with exit status 4 at the end, and
+  When only the limit keeps a request from being met, banksman makes room: it ends emulators
+  that it started and whose AVDs have no lease, those without a lease for longest first, each
+  under a lease of its own as for the free timeout, with the void reason `max_emulators`. The
+  grant chooses them under its lock, because only the request says which ones: it ends as few as
+  the request needs, never one that the request itself needs, and none when that would still not
+  be enough. It ends no emulator that it did not start. When the emulators that other commands
+  end now give enough places, or when a resource that was released during the discovery meets the
+  request, it ends none and looks again. Without such an emulator, the request waits as for a resource in use, with exit status 4 at the end, and
   the message names the limit. A request that needs more emulators than the limit in any case
-  fails at once with exit status 1. Two agents that each hold an emulator and wait for another
+  fails at once with exit status 1, also when only a paid resource without `--paid` could take
+  the place of an emulator; a note then names the paid resources. Two agents that each hold an emulator and wait for another
   one block each other until their wait ends, so an agent asks for all its devices in one
   request (section 7).
 

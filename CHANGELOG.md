@@ -17,8 +17,9 @@ After the upgrade, save the guide for agents again.
 - A limit of the emulators that run. With `max_emulators` in the `[android]` table, for example
   `max_emulators = 3`, a request gets an emulator that does not run only while fewer emulators
   run or start on the machine. Every emulator counts, also one that banksman did not start. At
-  the limit, banksman first ends the emulator that it started and that has had no lease for
-  longest, with the new void reason `max_emulators`. When there is none, the request waits as for
+  the limit, banksman first ends as many free emulators that it started as the request needs, those
+  without a lease for longest first, with the new void reason `max_emulators`, and never one that
+  the request itself needs. When there are too few, the request waits as for
   a resource in use, and says that the limit is the reason. An emulator that runs is granted as
   before. Without the key, there is no limit.
 

@@ -1770,7 +1770,7 @@ def test_a_request_waits_while_as_many_emulators_run_as_the_operator_allows(
     assert status == 0, err
     status, _, err = acquire(capsys, "--where", "avd=qa_tablet", "--start")
     assert status == 4
-    assert "as many emulators run or start as the operator allows: 1 (max_emulators)" in err
+    assert "more emulators would run than the operator allows: 1 (max_emulators)" in err
     # The emulator of the other holder stays, and nothing new started.
     assert runs(known()["qa_phone"].pid)
     assert len(sdk.emulator_calls()) == 1
@@ -1865,3 +1865,109 @@ def test_a_request_gets_a_resource_of_another_kind_at_the_limit(capsys, config_p
     assert status == 0, err
     status, values, err = acquire(capsys, "--start")
     assert (status, values["RESOURCE"]) == (0, "bench-0"), err
+
+
+def free_emulators(capsys, state_dir, *names):
+    """Start the emulator of each AVD and release it. The first one has been free for longest."""
+    # All of them start before the first release, because a start can take the port of a free one:
+    # the fake ports are always free.
+    started = []
+    for name in names:
+        status, values, err = acquire(capsys, "--where", f"avd={name}", "--start")
+        assert status == 0, err
+        started.append(values["LEASE"])
+    for lease in started:
+        assert main(["release", "--lease", lease]) == 0
+    for index, name in enumerate(names):
+        free_for(state_dir, name, 600 * (len(names) - index))
+    return {name: known()[name].pid for name in names}
+
+
+def test_a_request_for_two_starts_makes_room_for_both(capsys, config_path, sdk, state_dir):
+    limit_to(config_path, sdk, 3)
+    allow_more(sdk, "qa_extra")
+    pids = free_emulators(capsys, state_dir, "qa_phone", "qa_tablet")
+    # One place is free, and the request needs two: one of the two free emulators ends.
+    status, _, err = acquire(
+        capsys, "--as", "one", "--where", "avd=qa_watch", "--as", "two", "--where",
+        "avd=qa_extra", "--start",
+    )
+    assert status == 0, err
+    assert not runs(pids["qa_phone"]) and runs(pids["qa_tablet"])
+
+
+def test_a_request_never_ends_a_free_emulator_that_it_needs(capsys, config_path, sdk, state_dir):
+    limit_to(config_path, sdk, 2)
+    pids = free_emulators(capsys, state_dir, "qa_phone", "qa_tablet")
+    serial = known()["qa_phone"].serial
+    # qa_phone has been free for longest, but the request asks for it by its serial.
+    status, values, err = acquire(
+        capsys, "--as", "one", "--where", f"serial={serial}", "--as", "two", "--where",
+        "avd=qa_watch", "--start",
+    )
+    assert (status, values.get("ONE_RESOURCE")) == (0, "qa_phone"), err
+    assert runs(pids["qa_phone"]) and not runs(pids["qa_tablet"])
+
+
+def test_no_free_emulator_ends_for_a_request_that_stays_without_a_place(
+    capsys, config_path, sdk, state_dir
+):
+    limit_to(config_path, sdk, 2)
+    status, _, err = acquire(capsys, "--where", "avd=qa_tablet", "--start")
+    assert status == 0, err
+    pids = free_emulators(capsys, state_dir, "qa_phone")
+    allow_more(sdk, "qa_extra")
+    # The end of qa_phone gives one place, and the request needs two.
+    status, _, err = acquire(
+        capsys, "--as", "one", "--where", "avd=qa_watch", "--as", "two", "--where",
+        "avd=qa_extra", "--start",
+    )
+    assert status == 4 and "max_emulators" in err, err
+    assert runs(pids["qa_phone"])
+
+
+def test_an_emulator_released_during_the_discovery_is_reused_at_the_limit(
+    capsys, config_path, sdk, monkeypatch
+):
+    limit_to(config_path, sdk, 1)
+    status, first, err = acquire(capsys, "--where", "avd=qa_phone", "--start")
+    assert status == 0, err
+    pid = known()["qa_phone"].pid
+    search = cli.search
+    looks = []
+
+    def released_meanwhile(*arguments, **options):
+        found = search(*arguments, **options)
+        if not looks:
+            assert main(["release", "--lease", first["LEASE"]]) == 0
+        looks.append(found)
+        return found
+
+    monkeypatch.setattr(cli, "search", released_meanwhile)
+    status, values, err = acquire(capsys, "--where", "kind=emulator", "--start")
+    assert (status, values["RESOURCE"], len(looks)) == (0, "qa_phone", 2), err
+    assert runs(pid)
+    assert len(sdk.emulator_calls()) == 1
+
+
+def test_a_paid_resource_that_the_request_cannot_get_does_not_hide_the_limit(
+    capsys, config_path, sdk
+):
+    limit_to(config_path, sdk, 1, more="[kinds.farm]\ncount = 1\npaid = true\n")
+    parts = ("--as", "one", "--as", "two", "--start")
+    status, _, err = acquire(capsys, *parts, "--wait", "3s")
+    assert status == 1 and "more emulators than may run at the same time" in err, err
+    assert "--paid" in err
+    status, values, err = acquire(capsys, "--paid", *parts)
+    assert status == 0, err
+    assert values["TWO_RESOURCE"] == "farm-0"
+
+
+def allow_more(sdk, *names):
+    """Add AVDs that agents may use to the SDK and to the inventory."""
+    for name in names:
+        directory = sdk.avd_home / f"{name}.avd"
+        directory.mkdir()
+        (sdk.avd_home / f"{name}.ini").write_text(f"path={directory}\n")
+        (directory / "config.ini").write_text("tag.id=google_apis\n")
+    save_inventory(Inventory(kinds={"emulator": Decisions(allowed=(*AVDS, *names))}))

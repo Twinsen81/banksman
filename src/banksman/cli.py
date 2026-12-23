@@ -1027,12 +1027,11 @@ def _limit(config: Config, system: System) -> Limit | None:
         return None
     kinds = [kind for kind in config.kinds.values() if kind.preset == ANDROID_EMULATOR]
 
-    def spare(leased: frozenset[str], now: float) -> Unused | None:
-        found = emulator.spare(kinds, leased, now, system)
-        if found is None:
-            return None
-        kind, entry = found
-        return Unused(entry.resource, kind.name, entry.serial, MAX_EMULATORS)
+    def spare(leased: frozenset[str], now: float) -> list[Unused]:
+        return [
+            Unused(entry.resource, kind.name, entry.serial, MAX_EMULATORS)
+            for kind, entry in emulator.spare(kinds, leased, now, system)
+        ]
 
     return Limit(
         most,
@@ -1950,13 +1949,6 @@ def _acquire(
                 ]
             )
             raise BanksmanError(_no_match(parts, found.candidates))
-        limit = _limit(config, machine)
-        warm = {each.resource for every in found.candidates for each in every if not each.cold}
-        if limit is not None and not within(needs, limit.most, warm):
-            raise BanksmanError(
-                f"the request needs more emulators than may run at the same time: the operator"
-                f" allows {limit.most} (max_emulators). Ask for fewer emulators"
-            )
         full = False
         holding: dict[str, Lease] = {}
         if keep is not None:
@@ -1990,6 +1982,18 @@ def _acquire(
         ]
         if not satisfiable(unpaid):
             raise BanksmanError(_paid_only(payable))
+        limit = _limit(config, machine)
+        # A kept lease has its place also when its emulator does not run now.
+        placed = {
+            *(each.resource for every in found.candidates for each in every if not each.cold),
+            *holding,
+        }
+        if limit is not None and not within(unpaid, limit.most, placed):
+            _print_notes([_paid_note(payable)] if payable else [])
+            raise BanksmanError(
+                "the request needs more emulators than may run at the same time: the operator"
+                f" allows {limit.most} (max_emulators). Ask for fewer emulators"
+            )
         try:
             granted = store.grant(
                 needs,
@@ -2004,10 +2008,10 @@ def _acquire(
                 session=session,
                 limit=limit,
             )
-        except Full:
+        except Full as exc:
             # A free emulator that banksman started only saves its next holder a start, so it
             # makes room for this request.
-            if store.make_room(limit):  # type: ignore[arg-type]
+            if store.make_room(exc):
                 continue
             granted, full = None, True
         except Outdated:
@@ -2592,8 +2596,8 @@ def _busy(parts: Sequence[Part], candidates: Sequence[Sequence[Candidate]], *, s
 def _full(most: int, *, still: bool) -> str:
     now = " still" if still else ""
     return (
-        f"a matching emulator is free, but it does not run, and{now} as many emulators run or"
-        f" start as the operator allows: {most} (max_emulators)"
+        "matching resources are free, but the request must start an emulator, and more emulators"
+        f" would{now} run than the operator allows: {most} (max_emulators)"
     )
 
 
