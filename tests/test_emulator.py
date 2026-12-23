@@ -1751,3 +1751,117 @@ def test_a_fake_system_gives_the_command_lines(system: FakeSystem):
     system.spawn(300)
     system.arguments[300] = ("/sdk/emulator/emulator", "-avd", "qa_phone")
     assert emulator.by_avd(system.commands())["qa_phone"][0].pid == 300
+
+
+# The limit of the emulators that may run.
+
+
+def limit_to(config_path, sdk, most, keys="", more=""):
+    configure(config_path, sdk, keys)
+    text = config_path.read_text().replace("[android]\n", f"[android]\nmax_emulators = {most}\n")
+    write_config(config_path, text + more)
+
+
+def test_a_request_waits_while_as_many_emulators_run_as_the_operator_allows(
+    capsys, config_path, sdk
+):
+    limit_to(config_path, sdk, 1)
+    status, first, err = acquire(capsys, "--where", "avd=qa_phone", "--start")
+    assert status == 0, err
+    status, _, err = acquire(capsys, "--where", "avd=qa_tablet", "--start")
+    assert status == 4
+    assert "as many emulators run or start as the operator allows: 1 (max_emulators)" in err
+    # The emulator of the other holder stays, and nothing new started.
+    assert runs(known()["qa_phone"].pid)
+    assert len(sdk.emulator_calls()) == 1
+    # Its end makes room.
+    assert main(["release", "--lease", first["LEASE"], "--end"]) == 0
+    status, _, err = acquire(capsys, "--where", "avd=qa_tablet", "--start")
+    assert status == 0, err
+
+
+def test_a_free_emulator_that_banksman_started_makes_room(capsys, config_path, sdk, state_dir):
+    limit_to(config_path, sdk, 2)
+    pids = {}
+    for name in ("qa_phone", "qa_tablet"):
+        status, values, err = acquire(capsys, "--where", f"avd={name}", "--start")
+        assert status == 0, err
+        pids[name] = known()[name].pid
+        assert main(["release", "--lease", values["LEASE"]]) == 0
+    # The one that has been free for longest ends, whatever the order of the names is.
+    free_for(state_dir, "qa_tablet", 600)
+    status, _, err = acquire(capsys, "--where", "avd=qa_watch", "--start")
+    assert status == 0, err
+    assert runs(pids["qa_phone"]) and not runs(pids["qa_tablet"])
+    assert set(known()) == {"qa_phone", "qa_watch"}
+    assert main(["log", "--json"]) == 0
+    events = json.loads(capsys.readouterr().out)["events"]
+    ended = [each for each in events if each["event"] == "reap"]
+    assert [(each["resource"], each["reason"]) for each in ended] == [
+        ("qa_tablet", "max_emulators")
+    ]
+
+
+def test_an_emulator_that_runs_is_granted_at_the_limit(capsys, config_path, sdk):
+    limit_to(config_path, sdk, 1)
+    status, values, err = acquire(capsys, "--where", "avd=qa_tablet", "--start")
+    assert status == 0, err
+    pid = known()["qa_tablet"].pid
+    assert main(["release", "--lease", values["LEASE"]]) == 0
+    # qa_phone comes first by name, but it does not run.
+    status, values, err = acquire(capsys, "--where", "kind=emulator", "--start")
+    assert (status, values["RESOURCE"]) == (0, "qa_tablet"), err
+    assert runs(pid)
+
+
+def test_an_emulator_that_banksman_did_not_start_counts_and_never_makes_room(
+    capsys, config_path, sdk
+):
+    limit_to(config_path, sdk, 1)
+    # Its AVD is not even one that agents may use.
+    person = sdk.start_emulator("personal", 5570)
+    wait_for(lambda: listed(sdk, "emulator-5570"))
+    status, _, err = acquire(capsys, "--where", "avd=qa_phone", "--start")
+    assert status == 4 and "max_emulators" in err, err
+    assert runs(person.pid)
+
+
+def test_a_lease_on_an_emulator_that_does_not_run_yet_counts(capsys, config_path, sdk):
+    limit_to(config_path, sdk, 1)
+    # Without --start, the holder starts the emulator itself.
+    status, values, err = acquire(capsys, "--where", "avd=qa_phone")
+    assert status == 0, err
+    status, _, err = acquire(capsys, "--where", "avd=qa_tablet")
+    assert status == 4 and "max_emulators" in err, err
+    # The holder keeps its own place.
+    status, kept, err = acquire(
+        capsys, "--where", "avd=qa_phone", "--lease", values["LEASE"]
+    )
+    assert (status, kept["KEPT"]) == (0, "true"), err
+
+
+def test_two_requests_at_the_same_time_do_not_pass_the_limit(config_path, sdk):
+    limit_to(config_path, sdk, 1)
+    sdk.emulator_behaves(boot=1)
+    children = [
+        acquire_in_child("--where", f"avd={name}", "--start") for name in ("qa_phone", "qa_tablet")
+    ]
+    assert sorted(child.wait(timeout=60) for child in children) == [0, 4]
+    assert len(sdk.emulator_calls()) == 1
+
+
+def test_a_request_for_more_emulators_than_the_limit_fails_at_once(capsys, config_path, sdk):
+    limit_to(config_path, sdk, 1)
+    status, _, err = acquire(
+        capsys, "--as", "one", "--where", "avd=qa_phone", "--as", "two", "--where",
+        "avd=qa_tablet", "--start", "--wait", "5m",
+    )
+    assert status == 1 and "more emulators than may run at the same time" in err, err
+
+
+def test_a_request_gets_a_resource_of_another_kind_at_the_limit(capsys, config_path, sdk):
+    limit_to(config_path, sdk, 1, more="[kinds.bench]\ncount = 1\nrank = 5\n")
+    status, _, err = acquire(capsys, "--where", "avd=qa_phone", "--start")
+    assert status == 0, err
+    status, values, err = acquire(capsys, "--start")
+    assert (status, values["RESOURCE"]) == (0, "bench-0"), err

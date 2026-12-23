@@ -10,7 +10,8 @@ AVD ends, by its pid and start time. Every other emulator of an allowed AVD is u
 person or a program outside banksman started it, and a request does not get it unless its kind
 says so, or unless the request comes from the agent process that started it. The reaper ends
 an emulator that banksman started when a lease of it becomes void, or, with the free timeout of
-its kind, when no lease of its AVD has existed for that time. With the unused timeout of its
+its kind, when no lease of its AVD has existed for that time, or when a request needs its place
+below the limit of the emulators that may run. With the unused timeout of its
 kind, `banksman reap` also ends an emulator without a lease that has had no input for that
 time, when banksman started it, or when an agent started it and that agent has ended.
 """
@@ -342,6 +343,39 @@ def unused(
         and entry.free_since is not None
         and now - entry.free_since >= kind.free_timeout
     ]
+
+
+def running(system: System | None = None) -> dict[str, int]:
+    """Return how many emulators of each AVD run on the machine, whoever started them."""
+    system = Machine() if system is None else system
+    return {name: len(processes) for name, processes in by_avd(system.commands()).items()}
+
+
+def spare(
+    kinds: Sequence[Kind], leased: Collection[str], now: float, system: System | None = None
+) -> tuple[Kind, Known] | None:
+    """Return the emulator without a lease that ends first when a request needs its place: of
+    those that banksman started, the one whose AVD has had no lease for longest.
+
+    `leased` has the AVDs that have a lease file in any state, and `now` is the awake time. The
+    caller holds the lock of the lease store.
+    """
+    system = Machine() if system is None else system
+    found = []
+    for kind in kinds:
+        # A record that cannot be read names no emulator that banksman may end.
+        with contextlib.suppress(BanksmanError, OSError):
+            found.extend(
+                (kind, entry)
+                for entry in load(kind, system).values()
+                if entry.created and entry.resource not in leased
+            )
+
+    def free_since(each: tuple[Kind, Known]) -> tuple[float, str]:
+        since = each[1].free_since
+        return now if since is None else since, each[1].resource
+
+    return min(found, key=free_since, default=None)
 
 
 def idle(

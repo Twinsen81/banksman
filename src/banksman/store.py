@@ -104,6 +104,10 @@ class NotHeld(BanksmanError):
     """The caller does not hold a valid lease on the resource."""
 
 
+class Full(BanksmanError):
+    """Only the limit of the emulators that may run keeps a request from being met."""
+
+
 class Outdated(BanksmanError):
     """A lease on a resource that the request could get ended after its discovery started."""
 
@@ -144,6 +148,8 @@ class Choice:
     # A person or a program outside banksman uses the instance, so it is not granted, as one with
     # a lease, unless the caller keeps a lease on it.
     in_use: bool = False
+    # An emulator, which counts for the limit of the emulators that may run.
+    emulator: bool = False
 
 
 @dataclass(frozen=True)
@@ -280,8 +286,35 @@ class Unused:
     kind: str
     # Its address, for `status` and the adb guard while the reaper ends it.
     serial: str | None = None
-    # The void reason of the reaper's lease: FREE_TIMEOUT or UNUSED.
+    # The void reason of the reaper's lease: FREE_TIMEOUT, UNUSED, or MAX_EMULATORS.
     reason: str = FREE_TIMEOUT
+
+
+@dataclass(frozen=True)
+class Limit:
+    """How many emulators may run when a request gets one that does not run."""
+
+    most: int
+    # The kinds whose leases can start an emulator.
+    kinds: frozenset[str]
+    # Returns how many emulators of each AVD run on the machine now. It runs under the lock, so
+    # that it sees every emulator that an earlier lease started.
+    running: Callable[[], Mapping[str, int]]
+    # Returns the free emulator that ends first when a request needs its place, or None. It
+    # gets the resources that have a lease file in any state, and the awake time.
+    spare: Callable[[frozenset[str], float], Unused | None]
+
+    def used(self, entries: Sequence[Lease | Unreadable], running: Mapping[str, int]) -> int:
+        """Return how many emulators run, or have a holder who starts them or can start them."""
+        starting = {
+            entry.resource
+            for entry in entries
+            if isinstance(entry, Lease)
+            and entry.kind in self.kinds
+            and entry.state in HELD
+            and entry.resource not in running
+        }
+        return sum(running.values()) + len(starting)
 
 
 @dataclass(frozen=True)
@@ -481,6 +514,7 @@ class Store:
         label: str | None = None,
         since: float | None = None,
         session: Session | None = None,
+        limit: Limit | None = None,
     ) -> list[Granted] | None:
         """Grant a resource for every need, all or nothing, or return None while that cannot be
         done because resources or accounts are in use.
@@ -520,6 +554,10 @@ class Store:
         from being met, this raises Outdated, and the caller runs discovery again.
 
         Each new lease comes with the last lease of its resource that a holder could use.
+
+        With `limit`, an emulator that does not run is granted only while fewer emulators than
+        the limit run or are about to run. When only the limit keeps the request from being met,
+        this raises Full.
         """
         for need in needs:
             for choice in need.choices:
@@ -564,13 +602,30 @@ class Store:
                 }
                 - held
             )
-            picks = assign([_part(need, held | ended, taken, kept, paid) for need in needs])
+            cold: set[str] = set()
+            places = None
+            if limit is not None and any(each.emulator for need in needs for each in need.choices):
+                running = limit.running()
+                # A kept lease on an emulator that does not run has its place already.
+                cold = {
+                    choice.resource
+                    for need in needs
+                    for choice in need.choices
+                    if choice.emulator and choice.resource not in running
+                } - set(kept)
+                places = max(0, limit.most - limit.used(entries, running))
+            parts = [_part(need, held | ended, taken, kept, paid, cold) for need in needs]
+            picks = assign(parts, places)
             if picks is None:
-                parts = [_part(need, held, taken, kept, paid) for need in needs]
-                outdated = bool(ended) and assign(parts) is not None
-                _trace_grant(
-                    needs, entries, ended, taken, kept, paid, "outdated" if outdated else "busy"
-                )
+                full = places is not None and assign(parts) is not None
+                parts = [_part(need, held, taken, kept, paid, cold) for need in needs]
+                outdated = not full and bool(ended) and assign(parts, places) is not None
+                outcome = "outdated" if outdated else "full" if full else "busy"
+                _trace_grant(needs, entries, ended, taken, kept, paid, outcome)
+                if full:
+                    raise Full(
+                        f"at most {limit.most} emulators may run"  # type: ignore[union-attr]
+                    )
                 if outdated:
                     raise Outdated(
                         f"a lease on {', '.join(sorted(ended))} ended after the discovery of the"
@@ -668,6 +723,38 @@ class Store:
                 )
                 for resource, accounts, kept in granted
             ]
+
+    def make_room(self, limit: Limit) -> bool:
+        """End one free emulator that banksman started, so that a request can start another.
+        Return whether one has ended.
+
+        While another command ends an emulator, its place comes free without the end of one
+        more, so this ends none.
+        """
+        with self._lock():
+            entries = self._scan()
+            running = limit.running()
+            ending = sum(
+                running.get(entry.resource, 0)
+                for entry in entries
+                if isinstance(entry, Lease)
+                and entry.state == DRAINING
+                and entry.reaper_pid is not None
+            )
+            if limit.used(entries, running) - ending < limit.most:
+                return False
+            now = self.system.clock()
+            spare = limit.spare(frozenset(entry.resource for entry in entries), now)
+            if spare is None:
+                return False
+            pid = os.getpid()
+            started = self._start_time(pid)
+            assert started is not None
+            me = (pid, started)
+            # Under a lease of its own, as for a free timeout: no request gets the emulator
+            # while it ends.
+            lease = self._write(self._ending(spare, me, now))
+        return any(item.outcome == RELEASED for item in self._end(lease, me))
 
     def observe(self, seen: Iterable[SerialSeen]) -> dict[str, Lease]:
         """Record what a discovery found about serials in the held leases of this boot.
@@ -1791,10 +1878,16 @@ class Store:
 
 
 def _part(
-    need: Need, held: set[str], taken: set[str], kept: dict[str, Lease], paid: bool
+    need: Need,
+    held: set[str],
+    taken: set[str],
+    kept: dict[str, Lease],
+    paid: bool,
+    cold: Collection[str] = (),
 ) -> Part:
     """Return the options of a need that the caller can get now: its own kept leases first,
-    then the resources that have no lease. A paid resource without a kept lease needs `paid`."""
+    then the resources that have no lease. A paid resource without a kept lease needs `paid`.
+    The resources in `cold` take a place below the limit of the emulators."""
     options = []
     for choice in need.choices:
         current = kept.get(choice.resource)
@@ -1808,6 +1901,7 @@ def _part(
         Option(
             choice.resource,
             tuple(account for account in choice.accounts if account not in taken),
+            place=choice.resource in cold,
         )
         for choice in need.choices
         if choice.resource not in held and not choice.in_use and (paid or not choice.paid)
@@ -1933,6 +2027,29 @@ def satisfiable(needs: Sequence[Need]) -> bool:
         for need in needs
     ]
     return assign(parts) is not None
+
+
+def within(needs: Sequence[Need], most: int, running: Collection[str]) -> bool:
+    """Whether the needs could be met with at most `most` emulators, if no resource and no
+    account were in use, or without the start of one more than those in `running`."""
+
+    def parts(placed: Callable[[Choice], bool]) -> list[Part]:
+        return [
+            Part(
+                tuple(
+                    Option(choice.resource, choice.accounts, placed(choice))
+                    for choice in need.choices
+                ),
+                need.accounts,
+            )
+            for need in needs
+        ]
+
+    return (
+        assign(parts(lambda each: each.emulator), most) is not None
+        or assign(parts(lambda each: each.emulator and each.resource not in running), 0)
+        is not None
+    )
 
 
 def _see_serial(leases: dict[str, Lease], seen: SerialSeen) -> set[str]:

@@ -34,6 +34,9 @@ FREE_TIMEOUT = "free_timeout"
 # The reason of the lease that the reaper writes for a running emulator without a lease and
 # without input for the unused timeout of its kind. No holder had that lease.
 UNUSED = "unused"
+# The reason of the lease that the reaper writes for a free emulator that ends because a request
+# needs its place below the limit of the operator. No holder had that lease.
+MAX_EMULATORS = "max_emulators"
 VOID_REASONS = {
     REBOOTED: "the machine restarted after the lease was written",
     BOOT_TIMEOUT: "the resource was not ready by its boot deadline",
@@ -46,6 +49,8 @@ VOID_REASONS = {
     RELEASED_END: "the holder released the lease, and asked banksman to end its instance",
     FREE_TIMEOUT: "the instance had no lease for the free timeout of its kind",
     UNUSED: "the instance had no lease, and no input for the unused timeout of its kind",
+    MAX_EMULATORS: "the instance had no lease, and a request needed its place to start another"
+    " emulator",
 }
 
 RESOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}")

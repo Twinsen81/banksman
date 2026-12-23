@@ -42,6 +42,14 @@ banksman acquire --holding login-tests --where form=phone --for "run the login U
   will not need it again soon, release it with `--end`, as "Give it back" says.
 - banksman gives your worktree the free device that it used last first. To get a specific
   device, ask for it with `--where`, for example `avd=<name>`.
+- Name a kind, such as `kind=emulator` or `kind=device`, only when the task needs that kind.
+  Without it, banksman chooses between a physical device and an emulator by the order that the
+  operator set, for example to save the memory of the machine. Always name `form` then, so that
+  you do not get a watch.
+- When you need several devices at the same time, ask for all of them in one request with `--as`.
+  An agent that holds one device and waits for another can block an agent that does the same.
+- The operator can limit how many emulators run. A request then waits, or ends with status 4,
+  although an emulator is free: banksman says so. Do not start an emulator yourself instead.
 - Ask for properties with `--where`, such as `form=tablet`, `'api>=33'`, or `avd=<name>`.
   `banksman status` shows the devices that exist, and who holds them.
 - When the user names a device, for example "the S24+", find it in `banksman status`. The

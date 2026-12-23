@@ -368,7 +368,10 @@ not code.
 - **Rank.** When a request matches instances of several kinds, the kind with the lower `rank`
   is chosen first (section 6). A rank is a whole number from 0 to 1000. It is 0 by default,
   1 for a kind with the `android-device` preset, because physical devices are usually
-  scarcer than emulators, and 2 for a kind with the `android-remote` preset.
+  scarcer than emulators, and 2 for a kind with the `android-remote` preset. An operator who
+  wants to save the memory of emulators gives the emulator kind a higher rank than the device
+  kind, for example `rank = 2`: a request that names no kind then gets a free physical device
+  that matches, and an emulator only when there is none.
 - **Paid kinds.** `paid = true` marks a kind whose every use costs money, such as the remote
   devices of a cloud service. A request gets a paid resource only with `--paid`, and only
   after every resource that costs nothing (section 6). It is false by default, and true by
@@ -1064,6 +1067,28 @@ holdings apart (section 9).
   reaper runs only at the start of a command, so a free emulator ends at the first command
   after its free timeout. To end free emulators also while no agent works, for example at
   night, install the reap job (below).
+
+  **The limit.** Each emulator uses several GB of memory, and each agent sees only its own, so a
+  rule for agents cannot limit them. With `max_emulators` in the `[android]` table, a request
+  gets an AVD that does not run only while fewer emulators than that run or are about to run.
+  It is a key of the machine and not of a kind, because the emulators of every kind share the
+  memory. The store counts under its lock, in the same lock as the grant, so two requests at the
+  same time never pass the limit. It counts every emulator process of the process list, also of
+  an AVD that agents may not use and one that a person started, and every held lease of an AVD
+  that does not run, because its holder starts it, also without `--start`. The limit never ends
+  or refuses an emulator that runs, so a request at the limit still gets one that is free, and a
+  kept lease keeps its place. banksman cannot stop a person or a script that starts an emulator
+  without it, so more emulators than the limit can run.
+
+  When only the limit keeps a request from being met, banksman makes room: it ends the emulator
+  that it started and whose AVD has had no lease for longest, under a lease of its own as for
+  the free timeout, with the void reason `max_emulators`. It ends no emulator that it did not
+  start. While another command ends an emulator, it waits for that place instead. Without such
+  an emulator, the request waits as for a resource in use, with exit status 4 at the end, and
+  the message names the limit. A request that needs more emulators than the limit in any case
+  fails at once with exit status 1. Two agents that each hold an emulator and wait for another
+  one block each other until their wait ends, so an agent asks for all its devices in one
+  request (section 7).
 
   **The input age.** The power manager of Android records the time of its last input event in
   the uptime of the device, and prints it in `dumpsys power` as `mLastUserActivityTime`, in
@@ -2116,8 +2141,9 @@ permission rules can refuse all of them with one pattern, including ones added l
   because an earlier banksman refuses the file. banksman also reads the files of an earlier
   lease schema when each of them is a valid file of its own schema: schema 9 only added the
   void reason `free_timeout`, schema 10 only added the void reason `acquire_gone`, schema 11
-  only added the void reason `released_end`, and schema 12 only added the void reason `unused`,
-  so banksman reads lease files of schemas 8 to 11, and an upgrade does not lose the leases that
+  only added the void reason `released_end`, schema 12 only added the void reason `unused`, and
+  schema 13 only added the void reason `max_emulators`,
+  so banksman reads lease files of schemas 8 to 12, and an upgrade does not lose the leases that
   are held.
 - The output schema is the version of the JSON that the commands print and of the lines of
   the log. A new field does not change it, so a reader ignores the fields that it does not
