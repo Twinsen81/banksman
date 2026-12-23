@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The lease schema is now 13 for a new void reason, and banksman also reads lease files of schemas
+8 to 12, so an upgrade keeps the leases. The output schema stays 6. Upgrade every banksman on the
+machine before you set the new key: an earlier banksman refuses a configuration that has it.
+After the upgrade, save the guide for agents again.
+
+### Added
+
+- A limit of the emulators that run. With `max_emulators` in the `[android]` table, for example
+  `max_emulators = 3`, a request gets an emulator that does not run only while fewer emulators
+  run or start on the machine. Every emulator counts, also one that banksman did not start. At
+  the limit, banksman first ends as many free emulators that it started as the request needs, those
+  without a lease for longest first, with the new void reason `max_emulators`, and never one that
+  the request itself needs. When there are too few, the request waits as for
+  a resource in use, and says that the limit is the reason. An emulator that runs is granted as
+  before. Without the key, there is no limit.
+
+### Changed
+
+- The guide for agents tells an agent to name a kind in a request only when the task needs that
+  kind, so that the ranks of the operator decide between a physical device and an emulator, and
+  to ask for several devices in one request.
+
 ## [0.3.0] - 2026-12-09
 
 Hidden account names. Some devices print a mask such as `XXXXXXXXX` instead of the name of each

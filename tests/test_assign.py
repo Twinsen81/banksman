@@ -85,3 +85,36 @@ def test_a_search_that_takes_too_long_is_an_error(monkeypatch):
 
 def test_a_pick_names_its_resource_and_accounts():
     assert assign([part(("h1", ["x"]), accounts=1)]) == [Pick("h1", ("x",))]
+
+
+def placed(*parts, places):
+    """The picks of parts whose options that start with "cold" take a place."""
+    marked = [
+        Part(
+            tuple(
+                Option(each.resource, each.accounts, each.resource.startswith("cold"))
+                for each in one.options
+            ),
+            one.accounts,
+        )
+        for one in parts
+    ]
+    result = assign(marked, places)
+    return None if result is None else [pick.resource for pick in result]
+
+
+def test_without_a_place_a_part_takes_an_option_that_needs_none():
+    assert placed(part("cold-a", "b"), places=1) == ["cold-a"]
+    assert placed(part("cold-a", "b"), places=0) == ["b"]
+    assert placed(part("cold-a"), places=0) is None
+
+
+def test_an_earlier_part_leaves_the_last_place_to_a_part_that_needs_it():
+    assert placed(part("cold-a", "b"), part("cold-c"), places=1) == ["b", "cold-c"]
+    assert placed(part("cold-a"), part("cold-c"), places=1) is None
+    assert placed(part("cold-a"), part("cold-c"), places=2) == ["cold-a", "cold-c"]
+
+
+def test_too_few_places_for_many_parts_are_found_without_a_long_search():
+    parts = [part(*(f"cold-{index}" for index in range(200))) for _ in range(8)]
+    assert placed(*parts, places=7) is None

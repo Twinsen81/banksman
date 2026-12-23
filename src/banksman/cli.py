@@ -85,6 +85,7 @@ from banksman.inventory import (
 from banksman.lease import (
     BOOTING,
     LABEL,
+    MAX_EMULATORS,
     QUARANTINED,
     READY,
     RELEASED_END,
@@ -111,8 +112,10 @@ from banksman.store import (
     Busy,
     Choice,
     FindUnused,
+    Full,
     Granted,
     Hooked,
+    Limit,
     Need,
     NotHeld,
     Outdated,
@@ -126,6 +129,7 @@ from banksman.store import (
     default_log_path,
     default_state_dir,
     satisfiable,
+    within,
 )
 from banksman.system import Machine, Process, System
 
@@ -1014,6 +1018,27 @@ def _unused(
         return found
 
     return unused
+
+
+def _limit(config: Config, system: System) -> Limit | None:
+    """Return the limit of the operator for the emulators that may run, or None."""
+    most = config.android.max_emulators
+    if most is None:
+        return None
+    kinds = [kind for kind in config.kinds.values() if kind.preset == ANDROID_EMULATOR]
+
+    def spare(leased: frozenset[str], now: float) -> list[Unused]:
+        return [
+            Unused(entry.resource, kind.name, entry.serial, MAX_EMULATORS)
+            for kind, entry in emulator.spare(kinds, leased, now, system)
+        ]
+
+    return Limit(
+        most,
+        frozenset(kind.name for kind in kinds),
+        lambda: emulator.running(system),
+        spare,
+    )
 
 
 def _idle_emulators(config: Config) -> list[tuple[Kind, emulator.Idle]]:
@@ -1924,6 +1949,7 @@ def _acquire(
                 ]
             )
             raise BanksmanError(_no_match(parts, found.candidates))
+        full = False
         holding: dict[str, Lease] = {}
         if keep is not None:
             holding = store.holding(keep)
@@ -1956,6 +1982,18 @@ def _acquire(
         ]
         if not satisfiable(unpaid):
             raise BanksmanError(_paid_only(payable))
+        limit = _limit(config, machine)
+        # A kept lease has its place also when its emulator does not run now.
+        placed = {
+            *(each.resource for every in found.candidates for each in every if not each.cold),
+            *holding,
+        }
+        if limit is not None and not within(unpaid, limit.most, placed):
+            _print_notes([_paid_note(payable)] if payable else [])
+            raise BanksmanError(
+                "the request needs more emulators than may run at the same time: the operator"
+                f" allows {limit.most} (max_emulators). Ask for fewer emulators"
+            )
         try:
             granted = store.grant(
                 needs,
@@ -1968,7 +2006,14 @@ def _acquire(
                 label=label,
                 since=looked,
                 session=session,
+                limit=limit,
             )
+        except Full as exc:
+            # A free emulator that banksman started only saves its next holder a start, so it
+            # makes room for this request.
+            if store.make_room(exc):
+                continue
+            granted, full = None, True
         except Outdated:
             # A lease ended after this discovery saw its instance, for example after a take-back
             # that ended an emulator or removed a reservation, so the facts of this look are out
@@ -1985,11 +2030,19 @@ def _acquire(
         left = give_up - machine.clock()
         if left <= 0:
             _print_notes(notes)
-            raise Busy(_busy(parts, usable, still=bool(wait)))
+            raise Busy(
+                _full(limit.most, still=bool(wait))  # type: ignore[union-attr]
+                if full
+                else _busy(parts, usable, still=bool(wait))
+            )
         owner_started = _owner_still_runs(machine, holder.owner_pid, owner_started)
         if not waiting:
             # A caller that waits, such as a build, shows why it does not go on.
-            busy = _busy(parts, usable, still=False)
+            busy = (
+                _full(limit.most, still=False)  # type: ignore[union-attr]
+                if full
+                else _busy(parts, usable, still=False)
+            )
             print(
                 clean(
                     f"banksman: {busy}; waiting up to {console.span(wait)}. banksman status"
@@ -2374,6 +2427,7 @@ def _choice(
         start=start and candidate.cold and kind.preset in STARTED,
         paid=candidate.paid,
         in_use=candidate.unmanaged_for(agent_pid) and kind.unmanaged == SKIP,
+        emulator=kind.preset == ANDROID_EMULATOR,
     )
 
 
@@ -2536,6 +2590,14 @@ def _busy(parts: Sequence[Part], candidates: Sequence[Sequence[Candidate]], *, s
     return (
         f"the parts of the request cannot all be granted, because resources or accounts that"
         f" they need are{now} in use: {matches}"
+    )
+
+
+def _full(most: int, *, still: bool) -> str:
+    now = " still" if still else ""
+    return (
+        "matching resources are free, but the request must start an emulator, and more emulators"
+        f" would{now} run than the operator allows: {most} (max_emulators)"
     )
 
 

@@ -476,3 +476,16 @@ def test_the_example_configuration_of_the_design_loads(config_path):
     assert loaded.kinds["emulator"].preselect == ("e2e_*",)
     assert loaded.kinds["sdk"].instances() == ("sdk-0",)
     assert loaded.account_preselect == ("*@example.test",)
+
+
+def test_the_operator_can_limit_the_emulators_that_run(config_path):
+    write_config(config_path, "[android]\nmax_emulators = 3\n")
+    assert load_config().android.max_emulators == 3
+    assert Android().max_emulators is None
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "true", '"3"', "2.5"])
+def test_a_limit_of_the_emulators_is_a_whole_number_above_0(config_path, value):
+    write_config(config_path, f"[android]\nmax_emulators = {value}\n")
+    with pytest.raises(ConfigError, match="android.max_emulators: must be a whole number"):
+        load_config()

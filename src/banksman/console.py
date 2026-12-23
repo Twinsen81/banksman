@@ -35,6 +35,7 @@ from banksman.identity import StartedBy
 from banksman.lease import (
     DRAINING,
     FREE_TIMEOUT,
+    MAX_EMULATORS,
     RELEASED_END,
     UNUSED,
     VOID_REASONS,
@@ -647,6 +648,11 @@ def _details(event: Event) -> str:
         return text
     if event.reason == FREE_TIMEOUT:
         return "banksman ended the instance, which had no lease for the free timeout of its kind"
+    if event.reason == MAX_EMULATORS:
+        return (
+            "banksman ended the instance, which had no lease, because a request needed its place to"
+            " start another emulator"
+        )
     if event.reason == UNUSED:
         return (
             "banksman ended the instance, which had no lease, and no input for the unused timeout"

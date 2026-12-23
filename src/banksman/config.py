@@ -162,6 +162,10 @@ class Android:
     cli: Path | None = None
     # Where that tool keeps its files about the connections to remote devices.
     cli_state: Path | None = None
+    # How many emulators may run on the machine when banksman grants an AVD that does not run.
+    # None sets no limit. It is not a key of a kind, because it protects the memory of the
+    # machine, which the emulators of every kind share.
+    max_emulators: int | None = None
 
 
 @dataclass(frozen=True)
@@ -330,13 +334,14 @@ def _holder(table: dict[str, object]) -> HolderRules:
 
 
 def _android(table: dict[str, object]) -> Android:
-    _check_keys(table, "android", ("sdk", "avd_home", "cli", "cli_state"))
+    _check_keys(table, "android", ("sdk", "avd_home", "cli", "cli_state", "max_emulators"))
     return Android(
         sdk=_absolute_path(table.get("sdk"), "android.sdk"),
         avd_home=_absolute_path(table.get("avd_home"), "android.avd_home"),
         # Not a program that the PATH finds, for the same reason as the SDK.
         cli=_absolute_path(table.get("cli"), "android.cli"),
         cli_state=_absolute_path(table.get("cli_state"), "android.cli_state"),
+        max_emulators=_count(table.get("max_emulators"), "android.max_emulators"),
     )
 
 
